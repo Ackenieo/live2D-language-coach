@@ -36,6 +36,8 @@ import {
   stopVisionCapture,
 } from '../modules/media/useVisionCapture.ts';
 import { normalizeSessionSummary } from '../lib/session.ts';
+import { startUserFaceAnalysis, type UserFaceAnalysisResult } from '../modules/media/userFaceAnalysis.ts';
+import { UserFaceStatus } from '../modules/media/UserFaceStatus.tsx';
 import type { GenericRealtimeInboundMessage, RealtimeConfig, RealtimeMessage, SessionSummary } from '../types/session.ts';
 
 export function formatPronunciationScore(msg: {
@@ -182,6 +184,8 @@ export function CallPage({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [callStatus, setCallStatus] = useState<'idle' | 'connecting' | 'connected' | 'calling' | 'error'>('idle');
   const [visionOn, setVisionOn] = useState(false);
+  const [userFace, setUserFace] = useState<UserFaceAnalysisResult | null>(null);
+  const [faceAnalysisFailed, setFaceAnalysisFailed] = useState(false);
   const [visionThreshold] = useState(0.98);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const manualStopRef = useRef(false);
@@ -248,11 +252,31 @@ export function CallPage({
     setExpressionFile('');
   }, [avatarId, avatar.transformDefaults]);
 
-  useEffect(() => () => {
-    clearFinishTimeout();
-    setLipFrameSink(null);
-    stopSpeechPlayback();
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (video) stopVisionCapture(video);
+      clearFinishTimeout();
+      setLipFrameSink(null);
+      stopSpeechPlayback();
+    };
   }, []);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    setUserFace(null);
+    setFaceAnalysisFailed(false);
+    if (!visionOn || !video) return;
+
+    return startUserFaceAnalysis(video, {
+      onResult: setUserFace,
+      onError: (error) => {
+        console.error(error);
+        setUserFace(null);
+        setFaceAnalysisFailed(true);
+      },
+    });
+  }, [visionOn]);
 
   useEffect(() => {
     if (!wsConnected) {
@@ -317,6 +341,7 @@ export function CallPage({
       setRealtimeConfig(nextConfig);
       sendRealtimeConfig(wsRef.current, nextConfig);
     }).catch((error) => {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
       console.error(error);
       appendSystemMessage(setMessages, '无法获取摄像头权限');
       setVisionOn(false);
@@ -612,9 +637,14 @@ export function CallPage({
           />
         </div>
 
-        <div className={`call-connection ${wsConnected ? 'connected' : callStatus === 'error' ? 'error' : ''}`}>
-          <span aria-hidden="true" />
-          <b>{wsConnected ? 'CONNECTED' : callStatusText.toUpperCase()}</b>
+        <div className="call-footer">
+          <div className={`call-connection ${wsConnected ? 'connected' : callStatus === 'error' ? 'error' : ''}`}>
+            <span aria-hidden="true" />
+            <b>{wsConnected ? 'CONNECTED' : callStatusText.toUpperCase()}</b>
+          </div>
+          {visionOn && (faceAnalysisFailed
+            ? <p role="status">用户面部检测不可用</p>
+            : <UserFaceStatus result={userFace} />)}
         </div>
       </section>
 

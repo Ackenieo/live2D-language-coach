@@ -9,6 +9,7 @@ import { WelcomePage } from './pages/WelcomePage.tsx';
 import { HistoryPage } from './pages/HistoryPage.tsx';
 import { LeaderboardPage } from './pages/LeaderboardPage.tsx';
 import { ProfilePage } from './pages/ProfilePage.tsx';
+import { VideoAnalysisPage } from './pages/VideoAnalysisPage.tsx';
 import type { SessionSummary } from './types/session.ts';
 
 function ProtectedRoute({ isLoggedIn, children }: { isLoggedIn: boolean; children: ReactNode }) {
@@ -74,6 +75,7 @@ function AppShell() {
     <Routes>
       <Route path="/" element={<WelcomePage />} />
       <Route path="/welcome" element={<WelcomePage />} />
+      <Route path="/video-analysis" element={<VideoAnalysisPage />} />
       <Route path="/login" element={isLoggedIn ? <Navigate to="/welcome" replace /> : <LoginPage onLogin={handleLogin} />} />
       <Route
         path="/chat"

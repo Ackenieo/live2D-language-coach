@@ -38,6 +38,9 @@ export function WelcomePage() {
             <span>Start To Talk</span>
             <span className="start-talk-arrow" aria-hidden="true">→</span>
           </button>
+          <button className="secondary-button" type="button" onClick={() => navigate('/video-analysis')}>
+            视频检测
+          </button>
         </div>
       </section>
     </main>

@@ -16,6 +16,7 @@ type VisionCaptureOptions = {
 };
 
 let cameraStream: MediaStream | null = null;
+let captureGeneration = 0;
 let visionTimer: ReturnType<typeof setInterval> | null = null;
 let lastPHash: string | null = null;
 
@@ -47,12 +48,27 @@ export async function startVisionCapture(
   options: VisionCaptureOptions = {},
 ): Promise<void> {
   const threshold = options.similarityThreshold ?? DEFAULT_THRESHOLD;
+  const generation = ++captureGeneration;
 
-  cameraStream = await navigator.mediaDevices.getUserMedia({
+  const stream = await navigator.mediaDevices.getUserMedia({
     video: { width: 640, height: 480, facingMode: 'user' },
+    audio: false,
   });
-  videoElement.srcObject = cameraStream;
-  await new Promise<void>((resolve) => { videoElement.onloadeddata = () => resolve(); });
+  if (generation !== captureGeneration) {
+    stream.getTracks().forEach((track) => track.stop());
+    throw new DOMException('Camera capture was stopped', 'AbortError');
+  }
+  cameraStream = stream;
+  videoElement.srcObject = stream;
+  try {
+    await videoElement.play();
+  } catch (error) {
+    if (generation === captureGeneration) stopVisionCapture(videoElement);
+    throw error;
+  }
+  if (generation !== captureGeneration) {
+    throw new DOMException('Camera capture was stopped', 'AbortError');
+  }
 
   const tick = () => {
     if (!cameraStream) return;
@@ -81,6 +97,7 @@ export async function startVisionCapture(
 }
 
 export function stopVisionCapture(videoElement: HTMLVideoElement): void {
+  captureGeneration += 1;
   if (visionTimer) { clearInterval(visionTimer); visionTimer = null; }
   if (cameraStream) { cameraStream.getTracks().forEach((t) => t.stop()); cameraStream = null; }
   videoElement.srcObject = null;

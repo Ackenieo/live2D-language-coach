@@ -10,6 +10,8 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+public/human-models/
+public/licenses/
 *.local
 
 # Editor directories and files
