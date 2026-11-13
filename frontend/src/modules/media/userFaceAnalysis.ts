@@ -6,14 +6,10 @@ import type { VisualSpeechState } from './visualSpeech.ts';
 
 export type UserExpressionLabel = VisualExpression['label'];
 
-/** 一次视频检测的结果，分别报告人脸在场、表情和说话口型状态。 */
 export type UserFaceAnalysisResult = {
-  /** 开始推理或清空旧结果时的 performance.now() 时间戳，单位为毫秒。 */
   timestampMs: number;
   facePresent: boolean;
-  /** Human 分类有模型分数，关键点确认的表情没有分数。证据不足时返回 null。 */
   expression: VisualExpression | null;
-  /** 根据视频中的唇部运动估计，不使用麦克风。 */
   speech: VisualSpeechState;
 };
 
@@ -21,27 +17,22 @@ type UserFaceAnalysisOptions = {
   onResult: (result: UserFaceAnalysisResult) => void;
   onError: (error: Error) => void;
   onModelResult?: (sample: ModelResultSample) => void;
-  /** 自定义模型目录。默认使用前端构建产物中的 human-models/。 */
   modelBasePath?: string;
+  /** 口型和表情投票使用的最近推理帧数，包含当前帧。 */
+  stateWindowFrames?: number;
 };
 
-// 推理循环的目标间隔。单次推理耗时较长时，实际间隔会随之增加。
 const FRAME_INTERVAL_MS = 80;
-// 已有结果且持续没有可用的新帧时，达到此时长便清空旧结果。
 const STALE_VIDEO_MS = 500;
+const DEFAULT_STATE_WINDOW_FRAMES = 5;
 
-// 表情模型的最短调度间隔，几何线索随面部网格更新。
 const EXPRESSION_INTERVAL_MS = 240;
-// 分别用于定位人脸、提取面部关键点和分类表情。
 const REQUIRED_MODELS = ['blazeface', 'facemesh', 'emotion'];
 
-// 按模型目录复用加载 Promise、模型权重和 WebGL 后端。
 let detectorLoad: { modelBasePath: string; promise: Promise<Human> } | undefined;
-// 多个检测会话共用推理锁，避免同时调用 Human。
 let detectionInProgress = false;
 
 async function loadDetector(modelBasePath: string): Promise<Human> {
-  // 第一次启用检测时才加载 Human，只开启单人脸检测、面部网格和表情分类。
   const { default: HumanDetector } = await import('@vladmandic/human');
   const detector = new HumanDetector({
     modelBasePath,
@@ -52,7 +43,6 @@ async function loadDetector(modelBasePath: string): Promise<Human> {
     face: {
       enabled: true,
       detector: { maxDetected: 1, minConfidence: 0.5, skipFrames: 0, skipTime: 0 },
-      // 网格质量不足时仍保留人脸结果，表情和唇部判断各自检查所需的质量条件。
       mesh: { enabled: true, keepInvalid: true },
       emotion: { enabled: true, minConfidence: 0.1, skipFrames: 0, skipTime: 0 },
       attention: { enabled: false },
@@ -70,7 +60,6 @@ async function loadDetector(modelBasePath: string): Promise<Human> {
   });
 
   await detector.load();
-  // 用加载统计确认三个必需模型均已就绪。
   const loaded = new Set(detector.models.stats().modelStats.filter(({ loaded }) => loaded).map(({ name }) => name));
   if (REQUIRED_MODELS.some((name) => !loaded.has(name))) {
     throw new Error('用户人脸检测模型加载失败，请检查模型文件。');
@@ -84,29 +73,52 @@ function getDetector(modelBasePath: string): Promise<Human> {
   const promise = loadDetector(modelBasePath);
   detectorLoad = { modelBasePath, promise };
   void promise.catch(() => {
-    // 清除本次失败的缓存，让下次启动可以重新加载。
     if (detectorLoad?.promise === promise) detectorLoad = undefined;
   });
   return promise;
 }
 
-/** 分析调用方提供的视频画面，返回停止本次检测并清理监听器的函数。 */
+function mostFrequentState<T, Key>(frames: readonly T[], keyOf: (frame: T) => Key): T {
+  const votes = new Map<Key, { count: number; latest: T }>();
+  for (let i = frames.length - 1; i >= 0; i--) {
+    const frame = frames[i];
+    const key = keyOf(frame);
+    const vote = votes.get(key);
+    if (vote) vote.count++;
+    else votes.set(key, { count: 1, latest: frame });
+  }
+
+  // 按最近出现顺序比较，票数相同时保留先遇到的状态。
+  let winner = frames[frames.length - 1];
+  let highestCount = 0;
+  for (const { count, latest } of votes.values()) {
+    if (count > highestCount) {
+      winner = latest;
+      highestCount = count;
+    }
+  }
+  return winner;
+}
+
 export function startUserFaceAnalysis(video: HTMLVideoElement, options: UserFaceAnalysisOptions): () => void {
   const modelBasePath = new URL(options.modelBasePath ?? `${import.meta.env.BASE_URL}human-models/`, document.baseURI).href;
   const speech = new VisualSpeechEstimator();
   const expressions = new VisualExpressionEstimator();
+  const requestedWindow = options.stateWindowFrames ?? DEFAULT_STATE_WINDOW_FRAMES;
+  const windowFrames = Number.isSafeInteger(requestedWindow) && requestedWindow > 0
+    ? requestedWindow : DEFAULT_STATE_WINDOW_FRAMES;
+  const stateFrames: Pick<UserFaceAnalysisResult, 'speech' | 'expression'>[] = [];
   let lastExpressionAt = -Infinity;
   let stopped = false;
   let timer: number | undefined;
   let lastVideoTime: number | undefined;
   let lastFrameAt: number | undefined;
-  // 拖动播放进度会更新此版本，用于丢弃拖动前尚未完成的推理结果。
   let timelineVersion = 0;
 
-  //功能函数
   function resetAnalysis() {
     speech.reset();
     expressions.reset();
+    stateFrames.length = 0;
     lastExpressionAt = -Infinity;
   }
 
@@ -132,7 +144,6 @@ export function startUserFaceAnalysis(video: HTMLVideoElement, options: UserFace
   async function detectFrame() {
     const startedAt = performance.now();
     try {
-      // 跳过未就绪或已经取样的画面。画面持续停滞时只上报一次清空结果。
       if (!videoIsReady() || video.currentTime === lastVideoTime) {
         if (lastFrameAt !== undefined && startedAt - lastFrameAt >= STALE_VIDEO_MS) {
           resetAnalysis();
@@ -153,7 +164,7 @@ export function startUserFaceAnalysis(video: HTMLVideoElement, options: UserFace
         if (lastVideoTime !== undefined && videoTime < lastVideoTime) resetAnalysis();
         lastVideoTime = videoTime;
         const timestampMs = performance.now();
-        // 人脸和关键点按检测循环更新，表情分类按较长的间隔运行。
+        if (lastFrameAt !== undefined && timestampMs - lastFrameAt >= STALE_VIDEO_MS) stateFrames.length = 0;
         const expressionDue = timestampMs - lastExpressionAt >= EXPRESSION_INTERVAL_MS;
         const result = await detector.detect(video, {
           face: { emotion: { enabled: expressionDue } },
@@ -179,13 +190,20 @@ export function startUserFaceAnalysis(video: HTMLVideoElement, options: UserFace
         const expressionFace = canClassifyExpression(face) ? face : undefined;
         if (!expressionFace) lastExpressionAt = -Infinity;
         else if (expressionDue) lastExpressionAt = timestampMs;
-        // 唇部运动用视频时间计算，拖动进度后会重新积累样本。
         const speechState = speech.update(videoTime * 1000, face);
+        const expression = expressions.update(timestampMs, expressionFace, expressionDue, speechState);
+        if (!face) {
+          stateFrames.length = 0;
+          options.onResult({ timestampMs, facePresent: false, expression, speech: speechState });
+          return;
+        }
+        stateFrames.push({ speech: speechState, expression });
+        if (stateFrames.length > windowFrames) stateFrames.shift();
         options.onResult({
           timestampMs,
-          facePresent: !!face,
-          expression: expressions.update(timestampMs, expressionFace, expressionDue, speechState),
-          speech: speechState,
+          facePresent: true,
+          expression: mostFrequentState(stateFrames, (state) => state.expression?.label).expression,
+          speech: mostFrequentState(stateFrames, (state) => state.speech).speech,
         });
       } finally {
         detectionInProgress = false;
@@ -197,7 +215,6 @@ export function startUserFaceAnalysis(video: HTMLVideoElement, options: UserFace
       }
     } finally {
       if (!stopped) {
-        // 等本次异步推理结束再调度下一次，并从目标间隔中扣除已用时间。
         timer = window.setTimeout(detectFrame, Math.max(0, FRAME_INTERVAL_MS - (performance.now() - startedAt)));
       }
     }
