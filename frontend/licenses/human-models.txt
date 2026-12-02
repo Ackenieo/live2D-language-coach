@@ -1,0 +1,15 @@
+Human (@vladmandic/human) is Copyright (c) Vladimir Mandic, under the MIT License.
+See human-MIT.txt for the license text.
+
+The following model files come from the pinned Human npm package. Human documents
+its modifications and states that included models retain their upstream licenses.
+
+- blazeface.json / blazeface.bin: Google MediaPipe BlazeFace Back.
+- facemesh.json / facemesh.bin: Google MediaPipe FaceMesh.
+  See mediapipe-Apache-2.0.txt for the MediaPipe source license.
+- emotion.json / emotion.bin: Octavio Arriaga's face_classification expression model.
+  See face-classification-MIT.txt for the source license.
+
+Upstream model credits and conversion notes: https://github.com/vladmandic/human/wiki/Models
+MediaPipe source license: https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE
+face_classification source license: https://github.com/oarriaga/face_classification/blob/master/LICENSE
